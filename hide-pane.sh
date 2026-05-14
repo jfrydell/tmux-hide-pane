@@ -1,53 +1,92 @@
 #!/usr/bin/env bash
-# ~/.tmux/hide-pane.sh
-# Hides the current pane to a _hidden window, tagging it with its source
-# window name and a descriptive label based on what's running in it.
 
-# Don't hide the last pane in a window
-PANE_COUNT=$(tmux list-panes | wc -l)
-if [[ "$PANE_COUNT" -le 1 ]]; then
-    tmux display-message "Can't hide the only pane in a window"
+set -eu
+
+hidden_prefix=${HIDDEN_PREFIX:-_hidden}
+
+tmux display-message -p '#{session_id}' >/dev/null 2>&1 || {
+    printf '%s\n' "hide-pane.sh must run inside tmux" >&2
+    exit 1
+}
+
+pane_count=$(tmux display-message -p '#{window_panes}')
+if [ "${pane_count}" -le 1 ]; then
+    tmux display-message "Can't hide the last pane in a window"
     exit 0
 fi
 
-# Gather info about the current pane before hiding
-PANE_ID=$(tmux display-message -p '#{pane_id}')
-PANE_CMD=$(tmux display-message -p '#{pane_current_command}')
-PANE_PID=$(tmux display-message -p '#{pane_pid}')
-WIN_NAME=$(tmux display-message -p '#W')
+pane_id=$(tmux display-message -p '#{pane_id}')
+pane_pid=$(tmux display-message -p '#{pane_pid}')
+pane_cmd=$(tmux display-message -p '#{pane_current_command}')
+pane_path=$(tmux display-message -p '#{pane_current_path}')
+window_name=$(tmux display-message -p '#W')
 
-# Build a descriptive label
-# If it's running a shell, try to get the last command from history or
-# fall back to showing the current directory basename
-if [[ "$PANE_CMD" == "bash" || "$PANE_CMD" == "zsh" || "$PANE_CMD" == "fish" || "$PANE_CMD" == "sh" ]]; then
-    # Try to get the foreground process group — if there's a child process
-    # running (like a server), show that instead
-    CHILD_CMD=$(ps -o comm= --ppid "$PANE_PID" 2>/dev/null | head -1)
-    if [[ -n "$CHILD_CMD" ]]; then
-        LABEL="$CHILD_CMD"
+is_shell_command() {
+    case "$1" in
+        sh|ash|bash|dash|fish|ksh|mksh|zsh)
+            return 0
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
+first_child_command() {
+    if command -v pgrep >/dev/null 2>&1; then
+        child_pid=$(pgrep -P "$1" 2>/dev/null | head -n 1 || true)
+        if [ -n "${child_pid:-}" ]; then
+            ps -o comm= -p "${child_pid}" 2>/dev/null | head -n 1 || true
+            return 0
+        fi
+    fi
+
+    ps -axo ppid=,comm= 2>/dev/null | awk -v target="$1" '
+        $1 == target {
+            sub(/^[[:space:]]+/, "", $2)
+            print $2
+            exit
+        }
+    '
+}
+
+normalize_label() {
+    printf '%s' "$1" | tr '\n' ' ' | sed 's/[[:space:]][[:space:]]*/ /g; s/^ //; s/ $//'
+}
+
+if is_shell_command "${pane_cmd}"; then
+    child_cmd=$(first_child_command "${pane_pid}")
+    if [ -n "${child_cmd}" ]; then
+        label=$(basename "${child_cmd}")
     else
-        # It's just a shell prompt — show the working directory
-        PANE_PATH=$(tmux display-message -p -t "$PANE_ID" '#{pane_current_path}')
-        DIR_NAME=$(basename "$PANE_PATH")
-        LABEL="shell:$DIR_NAME"
+        label="shell:$(basename "${pane_path}")"
     fi
 else
-    # Not a shell — use the command name directly (nvim, python, node, etc.)
-    LABEL="$PANE_CMD"
+    label=$(basename "${pane_cmd}")
 fi
 
-# Final title format: [source_window] label
-TITLE="[${WIN_NAME}] ${LABEL}"
+label=$(normalize_label "${label}")
+[ -n "${label}" ] || label="pane"
 
-# Set the pane title before breaking it out
-tmux select-pane -t "$PANE_ID" -T "$TITLE"
+title="[${window_name}] ${label}"
+hidden_window_name="${hidden_prefix} ${title}"
 
-# Break the pane to the _hidden window (create it if needed)
-# -d = don't follow focus to the new window
-if tmux list-windows -F '#W' | grep -q '^_hidden$'; then
-    tmux break-pane -d -t :_hidden -s "$PANE_ID"
-else
-    tmux break-pane -d -n _hidden -s "$PANE_ID"
+tmux select-pane -t "${pane_id}" -T "${title}"
+tmux break-pane -d -s "${pane_id}"
+
+new_window_id=$(
+    tmux list-panes -a -F '#{pane_id} #{window_id}' | awk -v target="${pane_id}" '
+        $1 == target {
+            print $2
+            exit
+        }
+    '
+)
+
+if [ -z "${new_window_id}" ]; then
+    tmux display-message "Hidden pane created, but its window could not be renamed"
+    exit 1
 fi
 
-tmux display-message "Hidden: $TITLE"
+tmux rename-window -t "${new_window_id}" "${hidden_window_name}"
+tmux display-message "Hidden: ${title}"

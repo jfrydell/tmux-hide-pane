@@ -1,98 +1,134 @@
 #!/usr/bin/env bash
-# ~/.tmux/pick-hidden.sh
-# Shows a fuzzy picker of hidden panes with live preview of pane content.
-# Filters to panes from the current window by default; pass -a for all.
-#
-# Usage: pick-hidden.sh [-h|-v] [-after] [-a]
-#   -h / -v    = horizontal or vertical split direction
-#   -after     = place restored pane after (right/below) instead of before (left/above)
-#   -a         = show all hidden panes, not just those from current window
 
-SPLIT_DIR="-h"
-BEFORE_FLAG="-b"
-SHOW_ALL=0
+set -eu
 
-while [[ $# -gt 0 ]]; do
+split_dir=
+before_flag=-b
+show_all=0
+hidden_prefix=${HIDDEN_PREFIX:-_hidden}
+
+usage() {
+    printf '%s\n' "Usage: pick-hidden.sh -h|-v [-after] [-a]" >&2
+    exit 1
+}
+
+shell_quote() {
+    printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
+}
+
+tmux display-message -p '#{session_id}' >/dev/null 2>&1 || {
+    printf '%s\n' "pick-hidden.sh must run inside tmux" >&2
+    exit 1
+}
+
+while [ "$#" -gt 0 ]; do
     case "$1" in
-        -h) SPLIT_DIR="-h"; shift ;;
-        -v) SPLIT_DIR="-v"; shift ;;
-        -after) BEFORE_FLAG=""; shift ;;
-        -a) SHOW_ALL=1; shift ;;
-        *) shift ;;
+        -h|-v)
+            split_dir=$1
+            ;;
+        -after)
+            before_flag=
+            ;;
+        -a)
+            show_all=1
+            ;;
+        *)
+            usage
+            ;;
     esac
+    shift
 done
 
-# Find the _hidden window
-HIDDEN_WIN=$(tmux list-windows -F '#{window_index} #W' | awk '$2 == "_hidden" {print $1}')
+[ -n "${split_dir}" ] || usage
 
-if [[ -z "$HIDDEN_WIN" ]]; then
+current_window=$(tmux display-message -p '#W')
+target_pane=$(tmux display-message -p '#{pane_id}')
+all_hidden=$(
+    tmux list-panes -a -F '#{pane_id}	#{window_name}	#{pane_title}' | awk -F '	' -v prefix="${hidden_prefix}" '
+        index($2, prefix) == 1 {
+            print
+        }
+    '
+)
+
+if [ -z "${all_hidden}" ]; then
     tmux display-message "No hidden panes"
     exit 0
 fi
 
-CUR_WIN=$(tmux display-message -p '#W')
-
-# List hidden panes: pane_id | pane_title
-# Title format is "[source_window] label" as set by hide-pane.sh
-ALL_PANES=$(tmux list-panes -t ":${HIDDEN_WIN}" -F '#{pane_id}|#{pane_title}')
-
-if [[ -z "$ALL_PANES" ]]; then
-    tmux display-message "No hidden panes"
-    exit 0
-fi
-
-# Filter to current window's panes unless -a was passed
-if [[ "$SHOW_ALL" -eq 0 ]]; then
-    PANES=$(echo "$ALL_PANES" | grep "|\\[${CUR_WIN}\\] ")
-    if [[ -z "$PANES" ]]; then
-        # Nothing hidden for this window — show all with a hint
-        PANES="$ALL_PANES"
-        HEADER="No panes hidden from '$CUR_WIN' — showing all"
-    else
-        HEADER="Hidden panes from '$CUR_WIN' (use prefix+A for all)"
-    fi
+if [ "${show_all}" -eq 1 ]; then
+    matches="${all_hidden}"
+    picker_header="All hidden panes"
 else
-    PANES="$ALL_PANES"
-    HEADER="All hidden panes"
-fi
+    matches=$(
+        printf '%s\n' "${all_hidden}" | awk -F '	' -v current="${current_window}" '
+            index($3, "[" current "] ") == 1 {
+                print
+            }
+        '
+    )
 
-# Format for display: "pane_id  title"
-DISPLAY=$(echo "$PANES" | awk -F'|' '{printf "%s  %s\n", $1, $2}')
-
-LINE_COUNT=$(echo "$DISPLAY" | wc -l)
-
-# If only one option, skip the picker
-if [[ "$LINE_COUNT" -eq 1 ]]; then
-    CHOSEN_ID=$(echo "$DISPLAY" | awk '{print $1}')
-else
-    # Use tmux popup with fzf + preview showing actual pane content
-    # The preview command captures the pane content for the selected pane
-    CHOSEN=$(echo "$DISPLAY" | tmux popup -w 80% -h 70% -E "\
-        fzf --reverse \
-            --header='$HEADER' \
-            --no-info \
-            --preview='tmux capture-pane -t {1} -p -S -30' \
-            --preview-window=right:50%:wrap")
-
-    if [[ -z "$CHOSEN" ]]; then
-        exit 0  # user cancelled
+    if [ -z "${matches}" ]; then
+        tmux display-message "No hidden panes from ${current_window}"
+        exit 0
     fi
 
-    CHOSEN_ID=$(echo "$CHOSEN" | awk '{print $1}')
+    picker_header="Hidden panes from ${current_window}"
 fi
 
-# Join the chosen pane into the current window
-TARGET=$(tmux display-message -p '#{pane_id}')
+display_rows=$(
+    printf '%s\n' "${matches}" | awk -F '	' '
+        {
+            title = $3
+            sub(/^\[[^]]*\] /, "", title)
+            printf "%s\t%s\t%s\n", $1, title, $2
+        }
+    '
+)
 
-if [[ -n "$BEFORE_FLAG" ]]; then
-    tmux join-pane "$SPLIT_DIR" "$BEFORE_FLAG" -s "$CHOSEN_ID" -t "$TARGET"
+line_count=$(printf '%s\n' "${display_rows}" | awk 'NF {count++} END {print count + 0}')
+
+choose_immediately=0
+if [ "${line_count}" -eq 1 ]; then
+    choose_immediately=1
+fi
+
+cleanup() {
+    [ -n "${list_file:-}" ] && rm -f "${list_file}"
+    [ -n "${result_file:-}" ] && rm -f "${result_file}"
+}
+
+trap cleanup EXIT INT TERM
+
+if [ "${choose_immediately}" -eq 1 ]; then
+    selected_row=${display_rows}
 else
-    tmux join-pane "$SPLIT_DIR" -s "$CHOSEN_ID" -t "$TARGET"
+    list_file=$(mktemp)
+    result_file=$(mktemp)
+    printf '%s\n' "${display_rows}" > "${list_file}"
+
+    quoted_header=$(shell_quote "${picker_header}")
+    quoted_list_file=$(shell_quote "${list_file}")
+    quoted_result_file=$(shell_quote "${result_file}")
+    popup_command="fzf --delimiter='	' --with-nth=2,3 --reverse --header=${quoted_header} --preview=\"tmux capture-pane -t {1} -p -S -30\" --preview-window='right:60%:wrap' < ${quoted_list_file} > ${quoted_result_file}"
+
+    tmux popup -w 80% -h 70% -E "${popup_command}"
+
+    if [ ! -s "${result_file}" ]; then
+        exit 0
+    fi
+
+    selected_row=$(sed -n '1p' "${result_file}")
 fi
 
-# Optionally update the pane title to remove the [window] prefix since it's
-# back in a visible window now (keeps the label part)
-NEW_TITLE=$(tmux display-message -p -t "$CHOSEN_ID" '#{pane_title}' | sed 's/^\[.*\] //')
-tmux select-pane -t "$CHOSEN_ID" -T "$NEW_TITLE"
+selected_pane=$(printf '%s\n' "${selected_row}" | awk -F '	' 'NR == 1 {print $1}')
+selected_title=$(tmux display-message -p -t "${selected_pane}" '#{pane_title}')
+clean_title=$(printf '%s\n' "${selected_title}" | sed 's/^\[[^]]*\] //')
 
-# If the _hidden window is now empty, tmux auto-destroys it — nothing to clean up
+if [ -n "${before_flag}" ]; then
+    tmux join-pane "${split_dir}" "${before_flag}" -s "${selected_pane}" -t "${target_pane}"
+else
+    tmux join-pane "${split_dir}" -s "${selected_pane}" -t "${target_pane}"
+fi
+
+tmux select-pane -t "${selected_pane}" -T "${clean_title}"
