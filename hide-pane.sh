@@ -92,14 +92,25 @@ hidden_target_pane=$(
     '
 )
 
+last_window_id=$(
+    tmux list-windows -F '#{session_id}	#{window_id}' | awk -F '	' -v current_session="${session_id}" '
+        $1 == current_session {
+            last = $2
+        }
+        END {
+            print last
+        }
+    '
+)
+
 debug "hide pane=${pane_id} src_window=${source_window_id} src_name=${source_window_name} label=${label}"
 
 if [ -n "${hidden_target_pane}" ]; then
     debug "joining hidden pane into ${hidden_window_name} via target=${hidden_target_pane}"
     tmux join-pane -d -s "${pane_id}" -t "${hidden_target_pane}"
 else
-    debug "creating hidden window ${hidden_window_name}"
-    tmux break-pane -d -s "${pane_id}" -n "${hidden_window_name}"
+    debug "creating hidden window ${hidden_window_name} after window=${last_window_id}"
+    tmux break-pane -d -a -t "${last_window_id}" -s "${pane_id}" -n "${hidden_window_name}"
 fi
 
 tmux display-message "Hidden: ${title}"

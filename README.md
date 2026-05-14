@@ -34,7 +34,8 @@ Requires: `fzf`, `tmux 3.2+` (for `popup`)
 ## How it works
 
 **Hiding** (`prefix X`):
-- The first hidden pane creates a special `_hidden` window
+- The first hidden pane creates a special `_hidden` window at the end of
+  the session's window list
 - Later hidden panes are moved into that same `_hidden` window
 - Each hidden pane is tagged with its stable tmux `window_id`, plus the
   source window name for display
