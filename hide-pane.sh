@@ -2,7 +2,13 @@
 
 set -eu
 
-hidden_prefix=${HIDDEN_PREFIX:-_hidden}
+hidden_window_name=${HIDDEN_WINDOW_NAME:-${HIDDEN_PREFIX:-_hidden}}
+debug_enabled=${DEBUG_HIDDEN_PANES:-0}
+
+debug() {
+    [ "${debug_enabled}" = "1" ] || return 0
+    tmux display-message "[hidden-debug] $*"
+}
 
 tmux display-message -p '#{session_id}' >/dev/null 2>&1 || {
     printf '%s\n' "hide-pane.sh must run inside tmux" >&2
@@ -19,7 +25,9 @@ pane_id=$(tmux display-message -p '#{pane_id}')
 pane_pid=$(tmux display-message -p '#{pane_pid}')
 pane_cmd=$(tmux display-message -p '#{pane_current_command}')
 pane_path=$(tmux display-message -p '#{pane_current_path}')
-window_name=$(tmux display-message -p '#W')
+session_id=$(tmux display-message -p '#{session_id}')
+source_window_id=$(tmux display-message -p '#{window_id}')
+source_window_name=$(tmux display-message -p '#W')
 
 is_shell_command() {
     case "$1" in
@@ -68,25 +76,30 @@ fi
 label=$(normalize_label "${label}")
 [ -n "${label}" ] || label="pane"
 
-title="[${window_name}] ${label}"
-hidden_window_name="${hidden_prefix} ${title}"
+title="[${source_window_name}] ${label}"
+
+tmux set-option -p -t "${pane_id}" @hidden_source_window_id "${source_window_id}"
+tmux set-option -p -t "${pane_id}" @hidden_source_window_name "${source_window_name}"
+tmux set-option -p -t "${pane_id}" @hidden_label "${label}"
 
 tmux select-pane -t "${pane_id}" -T "${title}"
-tmux break-pane -d -s "${pane_id}"
-
-new_window_id=$(
-    tmux list-panes -a -F '#{pane_id} #{window_id}' | awk -v target="${pane_id}" '
-        $1 == target {
-            print $2
+hidden_target_pane=$(
+    tmux list-panes -a -F '#{session_id}	#{window_name}	#{pane_id}' | awk -F '	' -v current_session="${session_id}" -v hidden_name="${hidden_window_name}" '
+        $1 == current_session && $2 == hidden_name {
+            print $3
             exit
         }
     '
 )
 
-if [ -z "${new_window_id}" ]; then
-    tmux display-message "Hidden pane created, but its window could not be renamed"
-    exit 1
+debug "hide pane=${pane_id} src_window=${source_window_id} src_name=${source_window_name} label=${label}"
+
+if [ -n "${hidden_target_pane}" ]; then
+    debug "joining hidden pane into ${hidden_window_name} via target=${hidden_target_pane}"
+    tmux join-pane -d -s "${pane_id}" -t "${hidden_target_pane}"
+else
+    debug "creating hidden window ${hidden_window_name}"
+    tmux break-pane -d -s "${pane_id}" -n "${hidden_window_name}"
 fi
 
-tmux rename-window -t "${new_window_id}" "${hidden_window_name}"
 tmux display-message "Hidden: ${title}"

@@ -27,8 +27,7 @@ bind-key S run-shell "~/.tmux/hide-pane.sh" \; \
 
 # Don't show the _hidden window in the window list / status bar
 # (requires tmux 3.1+)
-# set-hook -g after-break-pane 'if-shell "tmux list-windows -F \"#W\" | grep -q _hidden" "set-window-option -t :_hidden monitor-activity off"'
+# set-hook -g after-break-pane 'if-shell "tmux list-windows -F \"#W\" | grep -qx _hidden" "set-window-option -t :_hidden monitor-activity off"'
 
 # Style the _hidden window differently if you ever land on it
 # set -g window-status-format "#{?#{==:#W,_hidden},, #I:#W }"
-

@@ -34,9 +34,12 @@ Requires: `fzf`, `tmux 3.2+` (for `popup`)
 ## How it works
 
 **Hiding** (`prefix X`):
-- The pane is `break-pane`'d to a special `_hidden` window
-- Before moving, its title is set to `[source_window] label` where the
-  label is automatically derived:
+- The first hidden pane creates a special `_hidden` window
+- Later hidden panes are moved into that same `_hidden` window
+- Each hidden pane is tagged with its stable tmux `window_id`, plus the
+  source window name for display
+- Its title is set to `[source_window] label` where the label is
+  automatically derived:
   - nvim, python, node, etc. → uses the command name
   - Shell with a child process (server, etc.) → uses the child's name
   - Idle shell → uses `shell:dirname`
@@ -50,6 +53,14 @@ Requires: `fzf`, `tmux 3.2+` (for `popup`)
 **Cross-window** (`prefix M-h/j/k/l`):
 - Same picker but shows all hidden panes regardless of source window
 - Use this to move panes between windows
+
+## Debugging
+
+If you want tmux status-line debug messages while hiding/restoring panes:
+
+```bash
+export DEBUG_HIDDEN_PANES=1
+```
 
 ## Workflow example
 
